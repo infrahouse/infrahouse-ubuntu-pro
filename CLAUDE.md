@@ -40,7 +40,7 @@ The build process:
 ## Build Commands
 
 ```bash
-# Full build (requires AWS credentials and SSM parameters)
+# Full build (requires AWS credentials, SSM parameters, and session-manager-plugin on PATH)
 python packer-build.py
 
 # Manual Packer build (needs session-manager-plugin on PATH: Packer connects through Session Manager)
