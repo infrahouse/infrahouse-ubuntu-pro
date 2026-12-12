@@ -30,11 +30,15 @@ env:
 jobs:
   build:
     name: 'Build AMI'
-    # Packer builds into the VPC in 303467602807 and reaches the source instance
-    # over SSH, so the job has to land on a runner in that account. Without the
-    # environment label the org's production runners in 493370826424 match too,
-    # and the build dies waiting for SSH before any provisioner runs.
-    runs-on: ["self-hosted", "Linux", "noble", "environment:development"]
+    # Any runner with the internet will do. Packer still builds into the VPC in
+    # 303467602807, but it reaches the build instance through a Session Manager
+    # port-forwarding session (ssh_interface = "session_manager" in
+    # packer.pkr.hcl): SSH runs inside the session, which session-manager-plugin
+    # opens over HTTPS to the SSM endpoints. The runner needs no route to the
+    # instance, and so no runner in that account: the job's AWS access is the
+    # role it assumes below, whichever runner takes it. Hence no environment
+    # label, which SEC-91's runnerd slots don't carry.
+    runs-on: ["self-hosted", "Linux", "noble"]
 
     defaults:
       run:
