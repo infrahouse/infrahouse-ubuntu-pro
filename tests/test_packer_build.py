@@ -14,7 +14,7 @@ import re
 import tempfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -36,55 +36,41 @@ ARGS = {
 }
 
 
-def load_packer_build() -> ModuleType:
-    """Load packer-build.py as a module, afresh.
+class PackerTemplate:  # pylint: disable=too-few-public-methods
+    """packer.pkr.hcl, read for the variables it declares."""
 
-    Its name has a hyphen, which an import statement can't spell, so importlib
-    loads it from its path. A fresh module per test means a test's fakes never
-    reach another test.
+    def __init__(self, path: Path = PACKER_TEMPLATE_PATH) -> None:
+        """Read the template.
 
-    :return: The loaded module.
-    """
-    spec = importlib.util.spec_from_file_location("packer_build", PACKER_BUILD_PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+        :param path: The template's path.
+        """
+        self._text = path.read_text(encoding="utf-8")
 
+    @property
+    def required_variables(self) -> List[str]:
+        """Names of the variables the template declares without a default.
 
-def packer_vars(cmd: List[str]) -> Dict[str, str]:
-    """Map each ``-var name=value`` on a Packer command line to its value.
+        Packer refuses to build until each of these has a value.
 
-    :param cmd: A ``packer build`` command line.
-    :return: The variables' values by name.
-    """
-    pairs = [cmd[i + 1].split("=", 1) for i, arg in enumerate(cmd) if arg == "-var"]
-    values = dict(pairs)
-    assert len(values) == len(pairs), f"a variable is passed twice: {cmd}"
-    return values
-
-
-def required_packer_variables() -> List[str]:
-    """Names of the variables packer.pkr.hcl declares without a default.
-
-    Packer refuses to build until each of these has a value.
-
-    :return: The variables' names, in file order.
-    """
-    text = PACKER_TEMPLATE_PATH.read_text(encoding="utf-8")
-    blocks = re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', text, re.M | re.S)
-    return [
-        name for name, body in blocks if not re.search(r"^\s*default\s*=", body, re.M)
-    ]
+        :return: The variables' names, in file order.
+        """
+        blocks = re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', self._text, re.M | re.S)
+        return [
+            name
+            for name, body in blocks
+            if not re.search(r"^\s*default\s*=", body, re.M)
+        ]
 
 
 class FakeSSM:
     """SSM client holding the arguments parameter; records parameters written."""
 
     def __init__(self) -> None:
+        """Start with no arguments parameter and nothing written."""
         self.args: Optional[Dict] = None
         self.written: List[Dict] = []
 
-    def get_parameter(self, **kwargs) -> Dict:
+    def get_parameter(self, **kwargs: Any) -> Dict:
         """Return the arguments parameter, as the real client would.
 
         :param kwargs: The call's arguments: the arguments parameter, decrypted.
@@ -93,7 +79,7 @@ class FakeSSM:
         assert kwargs == {"Name": ARGS_PARAMETER, "WithDecryption": True}
         return {"Parameter": {"Value": json.dumps(self.args)}}
 
-    def put_parameter(self, **kwargs) -> None:
+    def put_parameter(self, **kwargs: Any) -> None:
         """Record a parameter written.
 
         :param kwargs: The call's arguments.
@@ -102,20 +88,27 @@ class FakeSSM:
 
 
 class BuildHarness:
-    """Runs ``build()`` with boto3 and subprocess replaced.
+    """Runs ``build()`` of a freshly loaded packer-build.py, with boto3 and subprocess replaced.
 
     Records each command ``build()`` runs, and what the SSH key file it names
     held at that moment.
     """
 
-    def __init__(self, module: ModuleType, key_dir: Path):
+    def __init__(self, key_dir: Path) -> None:
+        """Load packer-build.py and replace its boto3 and subprocess with fakes.
+
+        A fresh module per harness means one test's fakes never reach another.
+
+        :param key_dir: The directory ``build()`` writes the SSH key file to,
+            where the caller has pointed ``tempfile``.
+        """
         self.key_dir = key_dir
         self.packer_runs: List[List[str]] = []
         self.keys_read: List[str] = []
-        self._module = module
         self._ssm = FakeSSM()
-        module.boto3 = SimpleNamespace(client=self._client)
-        module.subprocess = SimpleNamespace(run=self._run)
+        self._module = self._load_packer_build()
+        self._module.boto3 = SimpleNamespace(client=self._client)
+        self._module.subprocess = SimpleNamespace(run=self._run)
 
     def build(self, args: Dict, codename: str = "noble") -> None:
         """Run ``build()`` with *args* as the arguments parameter.
@@ -134,6 +127,25 @@ class BuildHarness:
         assert len(self.packer_runs) == 1, self.packer_runs
         return self.packer_runs[0]
 
+    def only_packer_vars(self) -> Dict[str, str]:
+        """The variables of the one Packer command ``build()`` ran.
+
+        :return: The variables' values by name.
+        """
+        return self.packer_vars(self.only_packer_run())
+
+    @staticmethod
+    def packer_vars(cmd: List[str]) -> Dict[str, str]:
+        """Map each ``-var name=value`` on a Packer command line to its value.
+
+        :param cmd: A ``packer build`` command line.
+        :return: The variables' values by name.
+        """
+        pairs = [cmd[i + 1].split("=", 1) for i, arg in enumerate(cmd) if arg == "-var"]
+        values = dict(pairs)
+        assert len(values) == len(pairs), f"a variable is passed twice: {cmd}"
+        return values
+
     def _client(self, service: str, region_name: Optional[str] = None) -> FakeSSM:
         """Stand in for ``boto3.client``: every client is the fake SSM.
 
@@ -145,6 +157,20 @@ class BuildHarness:
         del region_name
         return self._ssm
 
+    @staticmethod
+    def _load_packer_build() -> ModuleType:
+        """Load packer-build.py as a module, afresh.
+
+        Its name has a hyphen, which an import statement can't spell, so
+        importlib loads it from its path.
+
+        :return: The loaded module.
+        """
+        spec = importlib.util.spec_from_file_location("packer_build", PACKER_BUILD_PATH)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
     def _run(self, cmd: List[str], check: bool) -> None:
         """Stand in for ``subprocess.run``: record the command and the key it names.
 
@@ -153,7 +179,7 @@ class BuildHarness:
         """
         assert check, "build() must fail when Packer does"
         self.packer_runs.append(cmd)
-        key_file = Path(packer_vars(cmd)["ssh_private_key_file"])
+        key_file = Path(self.packer_vars(cmd)["ssh_private_key_file"])
         self.keys_read.append(key_file.read_text(encoding="utf-8"))
 
 
@@ -164,6 +190,11 @@ def harness_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> BuildHar
     Runs in an empty directory, so no ``manifest.json`` from an earlier build is
     read, and writes the SSH key file to a directory of its own, so a test can
     see that the file is gone afterwards.
+
+    :param monkeypatch: pytest's monkeypatch, to point ``tempfile`` at the key
+        directory and change the working directory, both undone after the test.
+    :param tmp_path: pytest's per-test directory, holding both directories.
+    :return: The harness.
     """
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
@@ -171,7 +202,7 @@ def harness_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> BuildHar
     work_dir.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(key_dir))
     monkeypatch.chdir(work_dir)
-    return BuildHarness(load_packer_build(), key_dir)
+    return BuildHarness(key_dir)
 
 
 def test_build_passes_the_instance_profile(harness: BuildHarness) -> None:
@@ -182,7 +213,7 @@ def test_build_passes_the_instance_profile(harness: BuildHarness) -> None:
     """
     harness.build(ARGS)
 
-    assert packer_vars(harness.only_packer_run())["iam_instance_profile"] == (
+    assert harness.only_packer_vars()["iam_instance_profile"] == (
         "infrahouse-ubuntu-pro-build"
     )
 
@@ -194,7 +225,7 @@ def test_build_command_line(harness: BuildHarness) -> None:
     cmd = harness.only_packer_run()
     assert cmd[:2] == ["packer", "build"]
     assert cmd[-1] == "."
-    variables = packer_vars(cmd)
+    variables = harness.packer_vars(cmd)
     key_file = Path(variables.pop("ssh_private_key_file"))
     assert variables == {
         "region": "us-west-1",
@@ -217,12 +248,12 @@ def test_build_passes_every_variable_packer_requires(harness: BuildHarness) -> N
     A required variable added to the template and not to ``build()`` stops every
     build before it launches anything.
     """
-    required = required_packer_variables()
+    required = PackerTemplate().required_variables
     assert "region" in required, f"the template wasn't read: {required}"
 
     harness.build(ARGS)
 
-    missing = set(required) - set(packer_vars(harness.only_packer_run()))
+    missing = set(required) - set(harness.only_packer_vars())
     assert not missing, f"packer.pkr.hcl requires {sorted(missing)}"
 
 
@@ -232,7 +263,7 @@ def test_build_without_ami_regions_copies_nowhere(harness: BuildHarness) -> None
 
     harness.build(args)
 
-    assert "ami_regions" not in packer_vars(harness.only_packer_run())
+    assert "ami_regions" not in harness.only_packer_vars()
 
 
 def test_build_without_instance_profile_never_runs_packer(
