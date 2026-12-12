@@ -37,6 +37,14 @@ variable "subnet_id" {
 variable "security_group_id" {
   type = string
 }
+
+variable "iam_instance_profile" {
+  type        = string
+  description = <<-EOT
+    Instance profile the build instance launches with. Its role lets the instance's SSM agent register with
+    Session Manager, which Packer's SSH connection goes through (ssh_interface = "session_manager").
+  EOT
+}
 // Publication controls:
 // - To make PUBLIC set: ami_groups = ["all"]
 // - To share to specific accounts: put account IDs in ami_users and snapshot_users.
@@ -65,6 +73,11 @@ source "amazon-ebs" "ubuntu_pro" {
   ]
   # ssh_agent_auth   = true
   ssh_private_key_file = var.ssh_private_key_file
+  // SSH runs inside a Session Manager port-forwarding session to the instance's SSM agent, which Packer opens
+  // with session-manager-plugin over HTTPS to the SSM endpoints. So wherever Packer runs needs no route to the
+  // instance, only the internet. The instance still launches into subnet_id, and the key pair is still SSH's.
+  ssh_interface        = "session_manager"
+  iam_instance_profile = var.iam_instance_profile
   source_ami_filter {
     filters = {
       name                = "ubuntu-pro-server/images/hvm-ssd-gp3/ubuntu-${var.ubuntu_codename}-*"
