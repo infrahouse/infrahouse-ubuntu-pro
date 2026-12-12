@@ -30,11 +30,15 @@ env:
 jobs:
   build:
     name: 'Build AMI'
-    # Packer builds into the VPC in 303467602807 and reaches the source instance
-    # over SSH, so the job has to land on a runner in that account. Without the
-    # environment label the org's production runners in 493370826424 match too,
-    # and the build dies waiting for SSH before any provisioner runs.
-    runs-on: ["self-hosted", "Linux", "noble", "environment:development"]
+    # Any runner with the internet will do. Packer still builds into the VPC in
+    # 303467602807, but it reaches the build instance through a Session Manager
+    # port-forwarding session (ssh_interface = "session_manager" in
+    # packer.pkr.hcl): SSH runs inside the session, which session-manager-plugin
+    # opens over HTTPS to the SSM endpoints. The runner needs no route to the
+    # instance, and so no runner in that account: the job's AWS access is the
+    # role it assumes below, whichever runner takes it. Hence no environment
+    # label, which SEC-91's runnerd slots don't carry.
+    runs-on: ["self-hosted", "Linux", "noble"]
 
     defaults:
       run:
@@ -80,6 +84,41 @@ jobs:
 
       - name: Packer init
         run: packer init .
+
+      # Packer reaches the build instance through a Session Manager port-forwarding
+      # session, and runs session-manager-plugin to carry it. The plugin isn't in
+      # InfraHouse's APT repository, where packer comes from, so this step fetches
+      # AWS's Ubuntu package and unpacks it under RUNNER_TEMP: no root, nothing
+      # installed on the runner, the same on any runner.
+      - name: Install the Session Manager plugin
+        env:
+          # AWS's session-manager-plugin package for Ubuntu, from
+          # https://s3.amazonaws.com/session-manager-downloads/plugin/<version>/ubuntu_64bit/session-manager-plugin.deb
+          # Releases: https://github.com/aws/session-manager-plugin/releases
+          # To update: download that version's .deb and .deb.sig, check the
+          # signature with AWS's key as
+          # https://docs.aws.amazon.com/systems-manager/latest/userguide/install-plugin-linux-verify-signature.html
+          # says, then set both values here, the checksum from
+          # `sha256sum session-manager-plugin.deb`.
+          SESSION_MANAGER_PLUGIN_VERSION: "1.2.896.0"
+          SESSION_MANAGER_PLUGIN_SHA256: "53f51fcc67314a4bf85888a38a3967cd41f8d0f28a60a9469a63acf935ba713e"
+        run: |
+          set -euo pipefail
+          plugin_dir="$RUNNER_TEMP/session-manager-plugin"
+          deb="$plugin_dir/session-manager-plugin.deb"
+          rm -rf "$plugin_dir"
+          mkdir -p "$plugin_dir"
+          url="https://s3.amazonaws.com/session-manager-downloads/plugin/${SESSION_MANAGER_PLUGIN_VERSION}"
+          curl --fail --silent --show-error --location --retry 3 --output "$deb" \
+            "$url/ubuntu_64bit/session-manager-plugin.deb"
+          echo "${SESSION_MANAGER_PLUGIN_SHA256}  ${deb}" | sha256sum -c -
+          dpkg-deb -x "$deb" "$plugin_dir/root"
+          bin_dir="$plugin_dir/root/usr/local/sessionmanagerplugin/bin"
+          # For the steps after this one. Packer runs the plugin by name.
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          # GITHUB_PATH applies from the next step, so put it on this step's PATH too.
+          export PATH="$bin_dir:$PATH"
+          session-manager-plugin --version
 
       - name: Packer build
         run: |

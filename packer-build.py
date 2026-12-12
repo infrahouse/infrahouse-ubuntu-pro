@@ -37,6 +37,7 @@ def build(codename):
             "-var", f"ssh_keypair_name={params['ssh_keypair_name']}",
             "-var", f"security_group_id={params['security_group_id']}",
             "-var", f"subnet_id={params['subnet_id']}",
+            "-var", f"iam_instance_profile={params['iam_instance_profile']}",
             "-var", f"ssh_private_key_file={key_path}",
             "-var", f"ubuntu_codename={codename}",
             "-var", 'ami_groups=["all"]',
