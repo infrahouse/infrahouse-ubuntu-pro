@@ -16,9 +16,14 @@ Builds run automatically every 6 hours via GitHub Actions to incorporate the lat
 ## Architecture
 
 The build process:
-1. **GitHub Actions** (`.github/workflows/packer.yml`) triggers on schedule or manual dispatch
+1. **GitHub Actions** (`.github/workflows/packer.yml`) triggers on schedule or manual dispatch, on any
+   `["self-hosted", "Linux", "noble"]` runner, and unpacks AWS's session-manager-plugin (a pinned version, checked
+   against its SHA-256) for Packer to use
 2. **packer-build.py** orchestrates the build - retrieves SSH keys and parameters from AWS SSM Parameter Store, invokes Packer, stores the resulting AMI ID back in SSM
-3. **packer.pkr.hcl** defines the Packer build configuration - filters for latest Canonical Ubuntu Pro base image
+3. **packer.pkr.hcl** defines the Packer build configuration - filters for latest Canonical Ubuntu Pro base image.
+   Packer launches the build instance with the instance profile `iam_instance_profile` and reaches it over SSH inside
+   a Session Manager port-forwarding session (`ssh_interface = "session_manager"`), so the runner needs the internet
+   but no route to the instance
 4. **provision.sh** runs inside the instance to install packages, configure the InfraHouse APT repository, enable Ubuntu Pro features, and clean up for AMI optimization
 5. **ami_retention.py** runs *before* the build in the same job, expiring old AMIs by age so the
    public-AMI quota slot the build needs exists by the time packer publishes
@@ -38,7 +43,7 @@ The build process:
 # Full build (requires AWS credentials and SSM parameters)
 python packer-build.py
 
-# Manual Packer build
+# Manual Packer build (needs session-manager-plugin on PATH: Packer connects through Session Manager)
 packer init .
 packer build -var 'region=us-west-1' \
              -var 'ubuntu_codename=noble' \
@@ -46,6 +51,7 @@ packer build -var 'region=us-west-1' \
              -var 'ssh_private_key_file=/path/to/key.pem' \
              -var 'subnet_id=subnet-xxx' \
              -var 'security_group_id=sg-xxx' \
+             -var 'iam_instance_profile=infrahouse-ubuntu-pro-build' \
              .
 ```
 
@@ -54,5 +60,6 @@ packer build -var 'region=us-west-1' \
 - **Region**: us-west-1 (default)
 - **Authentication**: OIDC for GitHub Actions
 - **SSM Parameters**:
-  - `/infrahouse/ubuntu-pro/args` - Build configuration (SecureString)
+  - `/infrahouse/ubuntu-pro/args` - Build configuration (SecureString), including the build instance's
+    `iam_instance_profile`
   - `/infrahouse/ubuntu-pro/latest/{codename}` - Last built AMI ID (exempt from retention at any age)

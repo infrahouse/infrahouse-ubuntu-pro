@@ -41,7 +41,11 @@ The AMI includes the following on top of the Ubuntu Pro base:
 3. **packer-build.py** checks if Canonical has published a new Ubuntu Pro base AMI
    - Compares the current base AMI ID (from SSM) with the latest Canonical AMI
    - Skips the build if unchanged (unless force-rebuild is set)
-4. **Packer** launches an EC2 instance from the latest Ubuntu Pro base
+4. **Packer** launches an EC2 instance from the latest Ubuntu Pro base, with the build instance profile
+   - Reaches it over SSH inside a Session Manager port-forwarding session (`ssh_interface = "session_manager"`),
+     carried by AWS's session-manager-plugin, which the workflow unpacks from a pinned, checksummed package
+   - So the runner needs the internet but no route to the instance: any `["self-hosted", "Linux", "noble"]` runner
+     will do
 5. **provision.sh** runs inside the instance:
    - Upgrades all system packages
    - Adds the InfraHouse APT repository with GPG key fingerprint verification
@@ -87,7 +91,7 @@ build, and failed runs produce no image at all - counting runs overstates the ra
 |----------|---------|
 | Region | us-west-1 |
 | Authentication | OIDC (GitHub Actions) |
-| SSM: `/infrahouse/ubuntu-pro/args` | Build configuration - SSH private key, VPC details, ami_regions (SecureString) |
+| SSM: `/infrahouse/ubuntu-pro/args` | Build args (SecureString): SSH key, VPC details, instance profile, ami_regions |
 | SSM: `/infrahouse/ubuntu-pro/latest/{codename}` | Last built base AMI ID |
 | SSM: `/aws/service/canonical/ubuntu/...` | Canonical's published AMI IDs |
 
@@ -106,7 +110,7 @@ build, and failed runs produce no image at all - counting runs overstates the ra
 | `ami_retention.py` | Age-based AMI retention - unpublish, then deregister with snapshots |
 | `provision.sh` | Bash provisioning - package installation, repo setup, Ubuntu Pro enablement |
 | `.github/workflows/packer.yml` | GitHub Actions workflow - scheduled and manual triggers |
-| `tests/` | pytest suite for the retention policy |
+| `tests/` | pytest suite for the retention policy and packer-build.py's Packer command line |
 
 ## Manual Build
 
@@ -129,7 +133,7 @@ RETENTION_DRY_RUN=true python ami_retention.py
 python ami_retention.py
 ```
 
-To run Packer directly:
+To run Packer directly (with session-manager-plugin on `PATH`: Packer connects through Session Manager):
 
 ```bash
 packer init .
@@ -140,6 +144,7 @@ packer build \
     -var 'ssh_private_key_file=/path/to/key.pem' \
     -var 'subnet_id=subnet-xxx' \
     -var 'security_group_id=sg-xxx' \
+    -var 'iam_instance_profile=infrahouse-ubuntu-pro-build' \
     .
 ```
 
@@ -147,7 +152,9 @@ packer build \
 
 * [Packer](https://www.packer.io/) >= 1.10.0
 * [Packer Amazon plugin](https://github.com/hashicorp/packer-plugin-amazon) >= 1.3.0
+* [Session Manager plugin](https://github.com/aws/session-manager-plugin) on `PATH`; the workflow pins its version
 * Python 3 with [boto3](https://pypi.org/project/boto3/)
-* AWS credentials with permissions for EC2, SSM, and AMI management
-  (retention additionally needs `ec2:DeregisterImage` and `ec2:DeleteSnapshot`)
+* AWS credentials with permissions for EC2, SSM, and AMI management, and to start a Session Manager session to the
+  build instance (retention additionally needs `ec2:DeregisterImage` and `ec2:DeleteSnapshot`)
+* An instance profile for the build instance that lets its SSM agent register with Session Manager
 * [pytest](https://pytest.org/) to run the test suite: `pytest`
